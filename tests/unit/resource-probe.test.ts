@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { buildImageProbeExpression, imageProbeVerdict, summarizeResourceProbe } from "../../src/tools/resource-probe.js";
 
@@ -22,15 +23,26 @@ describe("resource probe", () => {
     });
   });
 
-  it("builds an old-WebKit-compatible image decode probe", () => {
-    const expression = buildImageProbeExpression("coui://example/assets/icon.png", 2500);
+  it.each([
+    ["onload", "decoded"],
+    ["onerror", "decode-failed"]
+  ] as const)("runs the image probe in the page and reports %s as %s", async (event, verdict) => {
+    class Image {
+      naturalWidth = 16;
+      naturalHeight = 16;
+      onload = () => {};
+      onerror = () => {};
+      set src(url: string) {
+        expect(url).toBe("coui://example/assets/icon.png");
+        this[event]();
+      }
+    }
 
-    expect(expression).toContain("new Image()");
-    expect(expression).toContain("naturalWidth");
-    expect(expression).toContain("onerror");
-    expect(expression).toContain("Promise");
-    expect(expression).not.toContain("async");
-    expect(expression).not.toContain("=>");
+    const value = await runInNewContext(buildImageProbeExpression("coui://example/assets/icon.png", 2500), {
+      Image,
+      setTimeout: () => 0
+    });
+    expect(imageProbeVerdict({ value })).toBe(verdict);
   });
 
   it("classifies image probe outcomes", () => {

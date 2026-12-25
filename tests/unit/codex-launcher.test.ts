@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -7,20 +7,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 describe("Codex stdio launcher", () => {
-  it("forces stdio transport even when the parent environment is configured for HTTP", () => {
-    const launcher = readFileSync(new URL("../../scripts/codex-shared-mcp-proxy.mjs", import.meta.url), "utf8");
-
-    expect(launcher).toContain('process.env.COHERENT_GT_TRANSPORT = "stdio";');
-    expect(launcher).not.toContain("process.env.COHERENT_GT_TRANSPORT ??=");
-  });
-
-  it("defaults idle shutdown off for Codex-managed stdio processes", () => {
-    const launcher = readFileSync(new URL("../../scripts/codex-shared-mcp-proxy.mjs", import.meta.url), "utf8");
-
-    expect(launcher).toContain('process.env.COHERENT_GT_IDLE_TIMEOUT_MS ??= "0";');
-  });
-
-  it("keeps Codex stdio open and restarts the child MCP server after a child exit", async () => {
+  it("restarts the child after an exit and always runs it on stdio with idle shutdown off", async () => {
     const tempRoot = join(tmpdir(), `coherentgt-launcher-${Date.now()}-${Math.random().toString(16).slice(2)}`);
     mkdirSync(tempRoot, { recursive: true });
     const statePath = join(tempRoot, "state.json");
@@ -52,7 +39,7 @@ lines.on("line", (line) => {
     process.exit(42);
     return;
   }
-  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { initialized, starts: state.starts } }) + "\\n");
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { initialized, starts: state.starts, transport: process.env.COHERENT_GT_TRANSPORT, idleTimeoutMs: process.env.COHERENT_GT_IDLE_TIMEOUT_MS } }) + "\\n");
 });
 `,
       "utf8"
@@ -62,6 +49,9 @@ lines.on("line", (line) => {
       cwd: fileURLToPath(new URL("../..", import.meta.url)),
       env: {
         ...process.env,
+        // A shell that is set up for HTTP must not change the stdio child; undefined removes an inherited value.
+        COHERENT_GT_TRANSPORT: "http",
+        COHERENT_GT_IDLE_TIMEOUT_MS: undefined,
         COHERENT_GT_SUPERVISED_ENTRY: childPath,
         FAKE_CHILD_STATE: statePath
       },
@@ -91,7 +81,7 @@ lines.on("line", (line) => {
       await expect(nextMessage()).resolves.toMatchObject({ id: 2, error: { code: -32000 } });
 
       launcher.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: {} }) + "\n");
-      await expect(nextMessage()).resolves.toMatchObject({ id: 3, result: { initialized: true, starts: 2 } });
+      await expect(nextMessage()).resolves.toMatchObject({ id: 3, result: { initialized: true, starts: 2, transport: "stdio", idleTimeoutMs: "0" } });
     } finally {
       output.close();
       launcher.kill();
