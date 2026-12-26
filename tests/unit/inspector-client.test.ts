@@ -123,27 +123,32 @@ describe("inspector client resilience", () => {
     expect(reconnectProbes).toBe(1);
   });
 
-  it("reconnects after a Page.reload timeout without resending the reload", async () => {
+  it("waits past a short Page.reload command timeout for a heavy page to reconnect", async () => {
     const { server, websocketUrl } = await createServer();
+    let connections = 0;
     let reloads = 0;
     let reconnectProbes = 0;
-    let connections = 0;
 
     server.on("connection", (socket) => {
       connections += 1;
-      if (connections === 1) {
-        socket.once("message", () => {
+      socket.once("message", (data) => {
+        const message = JSON.parse(data.toString()) as { id: number; method: string };
+        if (message.method === "Page.reload") {
           reloads += 1;
-        });
-      } else {
-        socket.once("message", (data) => {
-          const message = JSON.parse(data.toString()) as { id: number; method: string };
-          if (message.method === "Runtime.evaluate") {
-            reconnectProbes += 1;
-          }
-          socket.send(JSON.stringify({ id: message.id, result: { result: { type: "string", value: "complete" } } }));
-        });
-      }
+          return;
+        }
+
+        if (message.method === "Runtime.evaluate") {
+          reconnectProbes += 1;
+        }
+
+        if (reconnectProbes === 1) {
+          destroySocket(socket);
+          return;
+        }
+
+        socket.send(JSON.stringify({ id: message.id, result: { result: { type: "string", value: "complete" } } }));
+      });
     });
 
     await expect(
@@ -162,60 +167,10 @@ describe("inspector client resilience", () => {
         }
       }
     });
-    expect(reloads).toBe(1);
-    expect(reconnectProbes).toBe(1);
-  });
-
-  it("waits past a short Page.reload command timeout for a heavy page to reconnect", async () => {
-    const { server, websocketUrl } = await createServer();
-    const reconnectReadyAt = Date.now() + 120;
-    let connections = 0;
-    let reloads = 0;
-    let reconnectProbes = 0;
-
-    server.on("connection", (socket) => {
-      connections += 1;
-      socket.once("message", (data) => {
-        const message = JSON.parse(data.toString()) as { id: number; method: string };
-        if (message.method === "Page.reload") {
-          reloads += 1;
-          return;
-        }
-
-        if (message.method === "Runtime.evaluate") {
-          reconnectProbes += 1;
-        }
-
-        if (Date.now() < reconnectReadyAt) {
-          destroySocket(socket);
-          return;
-        }
-
-        socket.send(JSON.stringify({ id: message.id, result: { result: { type: "string", value: "complete" } } }));
-      });
-    });
-
-    await expect(
-      sendInspectorCommand({
-        websocketUrl,
-        method: "Page.reload",
-        timeoutMs: 25
-      })
-    ).resolves.toMatchObject({
-      response: {
-        id: 1,
-        result: {
-          reloaded: true,
-          connectionClosed: true,
-          reconnected: true
-        }
-      }
-    });
     expect(connections).toBeGreaterThanOrEqual(3);
     expect(reloads).toBe(1);
-    expect(reconnectProbes).toBeGreaterThanOrEqual(2);
+    expect(reconnectProbes).toBe(2);
   });
-
 });
 
 async function createServer(): Promise<{ server: WebSocketServer; websocketUrl: string }> {

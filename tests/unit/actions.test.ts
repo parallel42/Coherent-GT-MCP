@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { InspectorCommandResult } from "../../src/coherent/protocol.js";
-import { activateWithInspectorSend, summarizeActionState } from "../../src/tools/actions.js";
+import { activateWithInspectorSend } from "../../src/tools/actions.js";
 
 type SentCommand = {
   method: string;
@@ -9,25 +9,20 @@ type SentCommand = {
 
 describe("action reliability helpers", () => {
   it("dispatches trusted pointer input and reports a failed postcondition separately from dispatch success", async () => {
+    const state = {
+      title: "MAIN UI",
+      href: "coui://main",
+      readyState: "complete",
+      targetText: "CTRL\nStart flight",
+      targetRect: { x: 10, y: 20, width: 100, height: 40 }
+    };
     const sent: SentCommand[] = [];
     const send = createActionSend(sent, [
-      runtimeValue({
-        title: "MAIN UI",
-        href: "coui://main",
-        readyState: "complete",
-        targetText: "CTRL\nStart flight",
-        targetRect: { x: 10, y: 20, width: 100, height: 40 }
-      }),
+      runtimeValue(state),
       okResult(),
       okResult(),
       runtimeValue(false),
-      runtimeValue({
-        title: "MAIN UI",
-        href: "coui://main",
-        readyState: "complete",
-        targetText: "CTRL\nStart flight",
-        targetRect: { x: 10, y: 20, width: 100, height: 40 }
-      })
+      runtimeValue(state)
     ]);
 
     await expect(
@@ -52,6 +47,8 @@ describe("action reliability helpers", () => {
         value: false
       },
       stateChange: {
+        before: state,
+        after: state,
         noStateChange: true
       },
       pageReachableAfter: true,
@@ -104,19 +101,6 @@ describe("action reliability helpers", () => {
     });
 
     expect(sent.map((entry) => entry.method)).toEqual(["Runtime.evaluate", "Input.dispatchMouseEvent"]);
-  });
-
-  it("summarizes unchanged target state as a no-op candidate", () => {
-    expect(
-      summarizeActionState(
-        { title: "MAIN UI", href: "coui://main", readyState: "complete", targetText: "Start flight" },
-        { title: "MAIN UI", href: "coui://main", readyState: "complete", targetText: "Start flight" }
-      )
-    ).toEqual({
-      before: { title: "MAIN UI", href: "coui://main", readyState: "complete", targetText: "Start flight" },
-      after: { title: "MAIN UI", href: "coui://main", readyState: "complete", targetText: "Start flight" },
-      noStateChange: true
-    });
   });
 });
 

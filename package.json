@@ -11,7 +11,7 @@
     "build": "tsc -p tsconfig.json",
     "dev": "tsx src/index.ts",
     "host-helper": "node scripts/coherentgt-host-helper.mjs",
-    "test": "vitest run",
+    "test": "vitest run --dir tests",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {

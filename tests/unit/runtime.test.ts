@@ -1,64 +1,66 @@
+import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { buildSetStyleExpression } from "../../src/tools/css.js";
 import { buildQuerySelectorExpression } from "../../src/tools/dom.js";
 import { buildClickExpression } from "../../src/tools/events.js";
+import { buildImageProbeExpression } from "../../src/tools/resource-probe.js";
 import { buildEngineCallExpression, buildEngineDiagnosticsExpression, buildEngineTriggerExpression } from "../../src/tools/runtime.js";
 import { jsonToolResult, ToolResultStore } from "../../src/tools/result.js";
 
 describe("generated JavaScript snippets", () => {
-  it("escapes engine trigger arguments through JSON.stringify", () => {
-    const expression = buildEngineTriggerExpression('event"name', ['value"); throw new Error("bad")']);
+  it.each([
+    [
+      "engine trigger",
+      buildEngineTriggerExpression('event"name', ['value"); throw new Error("bad")']),
+      ["trigger", 'event"name', 'value"); throw new Error("bad")']
+    ],
+    ["engine call", buildEngineCallExpression("fn", ['"); location.href="bad']), ["call", "fn", '"); location.href="bad']],
+    [
+      "style",
+      buildSetStyleExpression({ selector: 'body[data-x="quote"]', styles: { content: '"quoted"' } }),
+      ["select", 'body[data-x="quote"]', "style", "content", '"quoted"']
+    ],
+    ["click", buildClickExpression('button[aria-label="Click"]'), ["select", 'button[aria-label="Click"]']]
+  ])("passes %s arguments with quotes to the page unchanged", (_name, expression, expected) => {
+    const received: unknown[] = [];
+    const record = (kind: string) => (...args: unknown[]) => void received.push(kind, ...args);
+    const element = { style: { setProperty: record("style") } };
+    const select = record("select");
 
-    expect(expression).toContain(JSON.stringify('event"name'));
-    expect(expression).toContain(JSON.stringify(['value"); throw new Error("bad")']));
-    expect(expression).not.toContain('engine.trigger(event"name');
-  });
-
-  it("escapes engine call arguments through JSON.stringify", () => {
-    const expression = buildEngineCallExpression("fn", ['"); location.href="bad']);
-
-    expect(expression).toContain(JSON.stringify("fn"));
-    expect(expression).toContain(JSON.stringify(['"); location.href="bad']));
-  });
-
-  it("builds a legacy-safe engine diagnostics expression", () => {
-    const expression = buildEngineDiagnosticsExpression();
-
-    expect(expression).toContain("globalThis.engine");
-    expect(expression).toContain("TriggerEvent");
-    expect(expression).toContain("SendMessage");
-    expect(expression).not.toContain("Object.fromEntries");
-    expect(expression).not.toContain("...");
-  });
-
-  it("escapes CSS selector and styles through JSON.stringify", () => {
-    const expression = buildSetStyleExpression({
-      selector: 'body[data-x="quote"]',
-      styles: {
-        content: '"quoted"'
+    runInNewContext(expression, {
+      engine: { trigger: record("trigger"), call: record("call") },
+      document: {
+        querySelector: (selector: string) => (select(selector), null),
+        querySelectorAll: (selector: string) => (select(selector), [element])
       }
     });
 
-    expect(expression).toContain(JSON.stringify('body[data-x="quote"]'));
-    expect(expression).toContain(JSON.stringify({ content: '"quoted"' }));
+    expect(received).toEqual(expected);
   });
 
-  it("escapes click selectors through JSON.stringify", () => {
-    const selector = 'button[aria-label="Click"]';
-    expect(buildClickExpression(selector)).toContain(JSON.stringify(selector));
+  it("reports which engine and native bridge functions the page has", () => {
+    const result = runInNewContext(buildEngineDiagnosticsExpression(), {
+      engine: { call: () => undefined },
+      SendMessage: () => undefined,
+      document: {},
+      location: {}
+    });
+
+    expect(result).toMatchObject({
+      engine: { exists: true, call: { available: true }, trigger: { available: false } },
+      nativeBridge: { SendMessage: { available: true }, TriggerEvent: { available: false } }
+    });
   });
 
-  it("avoids modern APIs unsupported by older Coherent WebKit", () => {
-    const snippets = [
-      buildQuerySelectorExpression({ selector: "body", includeComputedStyle: true }),
-      buildSetStyleExpression({ selector: "body", styles: { outline: "1px solid red" } }),
-      buildClickExpression("body")
-    ];
-
-    for (const snippet of snippets) {
-      expect(snippet).not.toContain("Object.fromEntries");
-      expect(snippet).not.toContain("Array.from");
-      expect(snippet).not.toContain("...");
+  it.each([
+    ["query", buildQuerySelectorExpression({ selector: "body", includeComputedStyle: true }), []],
+    ["style", buildSetStyleExpression({ selector: "body", styles: { outline: "1px solid red" } }), []],
+    ["click", buildClickExpression("body"), []],
+    ["engine diagnostics", buildEngineDiagnosticsExpression(), []],
+    ["image probe", buildImageProbeExpression("coui://example/icon.png", 2500), ["async", "=>"]]
+  ])("keeps the %s snippet free of syntax that older Coherent WebKit does not support", (_name, snippet, alsoForbidden) => {
+    for (const syntax of ["Object.fromEntries", "Array.from", "...", ...alsoForbidden]) {
+      expect(snippet).not.toContain(syntax);
     }
   });
 
